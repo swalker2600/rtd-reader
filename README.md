@@ -94,6 +94,8 @@ Connect a 100 ohm resistor from RTD+ to RTD-, and a short wire from F+ to RTD+. 
 
 **Before you connect the module,** remove its 10k resistor between EN and VIN. With it in place the power never goes off. Measure from EN to VIN with the power off: about 10k means it's still there.
 
+![The resistor to remove on the TPS63020 module](images/tps63020-remove-resistor.jpg)
+
 ![Power board with the parts labelled](images/power-board-labelled.jpg)
 
 ### Battery voltage
