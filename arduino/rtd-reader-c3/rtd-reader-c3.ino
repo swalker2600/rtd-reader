@@ -282,15 +282,28 @@ float RtdChannel::celsius() {
   return below + fraction * (above - below);
 }
 
-// The library keeps its register functions private.
-uint8_t rtdConfig(RtdChannel &r) {
+// The library can only read a value by starting a measurement and waiting for
+// it, and keeps its register functions private. These read the chip directly.
+void rtdRead(RtdChannel &r, uint8_t reg, uint8_t *data, uint8_t count) {
   SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE1));
   digitalWrite(r.csPin, LOW);
-  SPI.transfer(MAX31865_CONFIG_REG);
-  const uint8_t config = SPI.transfer(0);
+  SPI.transfer(reg);
+  for (uint8_t i = 0; i < count; i++) data[i] = SPI.transfer(0);
   digitalWrite(r.csPin, HIGH);
   SPI.endTransaction();
+}
+
+uint8_t rtdConfig(RtdChannel &r) {
+  uint8_t config;
+  rtdRead(r, MAX31865_CONFIG_REG, &config, 1);
   return config;
+}
+
+// The latest value. The chip measures continuously, so there's nothing to wait for.
+uint16_t rtdRaw(RtdChannel &r) {
+  uint8_t data[2];  // both bytes in one go, so they belong to the same measurement
+  rtdRead(r, MAX31865_RTDMSB_REG, data, 2);
+  return (data[0] << 8 | data[1]) >> 1;  // without the fault bit
 }
 
 // The config should be 0xD0 in 3-wire mode and 0xC0 in 4-wire mode.
@@ -316,7 +329,7 @@ bool rtdTestStart(RtdChannel &r, uint32_t now, uint16_t raw, uint8_t fault) {
 void rtdTestContinue(RtdChannel &r, uint32_t now) {
   if (now - r.testMs < r.testStep * RTD_TEST_SETTLE_MS) return;
   if (r.testStep == 1) {
-    const uint16_t raw = r.chip.readRTDContinuous();
+    const uint16_t raw = rtdRaw(r);
     rtdTestLog(r, 4, raw, r.chip.readFault(MAX31865_FAULT_NONE));
     r.chip.setWires(MAX31865_3WIRE);
     r.chip.enableBias(true);
@@ -350,7 +363,7 @@ void rtdUpdate(RtdChannel &r, uint32_t now) {
     }
   }
 
-  const uint16_t raw = r.chip.readRTDContinuous();
+  const uint16_t raw = rtdRaw(r);
   const uint8_t fault = r.chip.readFault(MAX31865_FAULT_NONE);  // just read the flags
   if (fault) rtdFault(r, fault);
   if (rtdTestStart(r, now, raw, fault)) return;

@@ -208,27 +208,8 @@ The sketch is in `arduino/rtd-reader-c3/`.
 - Adafruit GFX 1.13.0
 - Adafruit ST7735 and ST7789 1.12.0
 - Adafruit BusIO 1.17.4
-- Adafruit MAX31865 1.6.2, **with the small addition below**
+- Adafruit MAX31865 1.6.2
 - [qEncoder](https://github.com/swalker2600/vortex-cooler/tree/main/arduino/qEncoder)
-
-**The sketch won't compile until you add one function to the Adafruit MAX31865 library.** It reads the latest value while the chip measures continuously.
-
-In `Adafruit_MAX31865.h`, in the `public:` section:
-
-```cpp
-uint16_t readRTDContinuous();
-```
-
-At the end of `Adafruit_MAX31865.cpp`:
-
-```cpp
-uint16_t Adafruit_MAX31865::readRTDContinuous() {
-  uint16_t rtd = readRegister16(MAX31865_RTDMSB_REG);
-  return rtd >> 1;  // Remove the fault bit
-}
-```
-
-Updating the library removes it, so you would have to add it again.
 
 ### Your network
 
