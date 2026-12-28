@@ -90,7 +90,7 @@ Connect a 100 ohm resistor from RTD+ to RTD-, and a short wire from F+ to RTD+. 
 
 - **On:** pressing START charges C1 through R1. That raises the EN pin, and the TPS63020 turns on. The ESP32-C3 starts and sets IO01 high, which keeps EN high through R2 and D1.
 - **Off:** the ESP32-C3 sets IO01 low. C1 drains through R3, and the power goes off about 5 to 6 seconds later. If the sketch never starts, the power goes off by itself in the same way.
-- **When it switches off:** hold the display board's button for 2 seconds, or let the cell drop below 3.0 V for 10 seconds. A warning appears at 3.2 V.
+- **When it switches off:** hold the display board's button for 2 seconds, or let the cell drop below 3.0 V for 10 seconds. A warning appears at 3.2 V. It can also switch off by itself after a while without input, see **Auto off** in the [menu](#menu).
 
 **Before you connect the module,** remove its 10k resistor between EN and VIN. With it in place the power never goes off. Measure from EN to VIN with the power off: about 10k means it's still there.
 
@@ -242,7 +242,7 @@ Define `OTA_PASSWORD` in `secrets.h` before the first upload. After that, pick t
 
 ## Using it
 
-Press START to switch on. Hold the button next to the knob for 2 seconds to switch off. The backlight goes off after 2 minutes without input, and the first turn or press only wakes the screen.
+Press START to switch on. Hold the button next to the knob for 2 seconds to switch off. The backlight goes off after 2 minutes without input, or another time set in the menu, and the first turn or press only wakes the screen.
 
 ### Menu
 
@@ -250,7 +250,12 @@ Press the knob to open the menu, turn it to move and press to select. Holding th
 
 - **Graph**: both sensors over the last 5, 10, 25 or 50 minutes. Turn to change the time, press to leave.
 - **Sensor 1 ref, Sensor 2 ref**: the reference resistor value, in 0.01 ohm steps (faster when spun). The temperature follows as you turn, with the other sensor's temperature and the difference below it, so the two can be matched. Press to save, hold to undo. A short press of K0 goes back to the value in the sketch. Changing the value in the sketch drops the saved one.
+- **Brightness**: 5 to 100%. The display follows as you turn.
+- **Screen off**: how long the backlight stays on after the last input: 30 seconds, 1, 2, 5, 10 or 30 minutes, or never. The default is 2 minutes.
+- **Auto off**: switches the reader off after 15 or 30 minutes, or 1, 2, 4 or 8 hours without input. The default is never. Only the knob and the buttons count as input, not the web page. The display counts down for the last 30 seconds, and any turn or press keeps it on. It can't switch off while USB powers it.
 - **WiFi**: turns the radio on or off, and remembers it. While it's off there's no web page and no updates over WiFi.
+
+In **Brightness**, **Screen off** and **Auto off**, press to save and hold to undo, and a short press of K0 goes back to the default.
 
 ### Calibration
 

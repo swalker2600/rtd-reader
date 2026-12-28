@@ -6,10 +6,12 @@
 //
 // Power: a START button switches the supply on for a few seconds, and this
 // sketch keeps it on by holding PIN_POWER_HOLD high. It lets go when the
-// battery is empty or when the second button is held down.
+// battery is empty, when the second button is held down, or after a while
+// without input if that's turned on in the menu.
 //
 // Press the knob for the menu: a graph, the reference resistor of each sensor,
-// and WiFi on or off. The reference values and WiFi setting are kept in flash.
+// the display's brightness and timeout, auto power off, and WiFi on or off.
+// The settings are kept in flash.
 //
 // Copy secrets.h.example to secrets.h and fill in your network.
 //
@@ -100,11 +102,14 @@ constexpr uint32_t POWER_BUTTON_MS = 2000;    // hold the second button to switc
 
 // Backlight. IO13 also lights one of the board's own LEDs. It goes off when
 // the encoder and buttons haven't been touched for a while; touching them
-// turns it back on.
+// turns it back on. The brightness and the time are set from the menu, their
+// defaults are in settings[].
 static constexpr int PIN_BACKLIGHT = 13;
-constexpr uint32_t BACKLIGHT_TIMEOUT_MS = 2 * 60 * 1000;  // 0 = always on
-constexpr uint8_t BACKLIGHT_ON = 255;                     // brightness, 0 to 255
-constexpr uint8_t BACKLIGHT_IDLE = 0;                     // 0 = off, or e.g. 20 for dim
+constexpr uint32_t BACKLIGHT_HZ = 5000;  // too fast to see it flicker
+constexpr uint8_t BACKLIGHT_BITS = 12;   // fine enough for the lowest steps
+constexpr uint8_t BACKLIGHT_IDLE = 0;    // percent, 0 = off, or e.g. 10 for dim
+
+constexpr uint32_t AUTO_OFF_COUNTDOWN_MS = 30000;  // warning before switching off
 
 // Sensors. rref is the reference resistor on the module, ohms. They're marked
 // 430, but can be calibrated: put the probe in an ice bath, then set rref to
@@ -184,8 +189,21 @@ WebServer server(80);
 Preferences prefs;  // settings changed from the menu
 
 // What's on the display. Everything but the main screen is opened with the knob.
-enum Page : uint8_t { PAGE_MAIN, PAGE_MENU, PAGE_REF, PAGE_GRAPH };
+enum Page : uint8_t { PAGE_MAIN, PAGE_MENU, PAGE_REF, PAGE_SETTING, PAGE_GRAPH };
 Page page = PAGE_MAIN;
+
+// Settings that are picked from a list in the menu. The value itself is saved,
+// not its place in the list, so the lists can be changed.
+struct Setting {
+  const char *label;  // up to 13 characters, the battery voltage is next to it
+  const char *note;  // shown under the value
+  const char *key;   // in the flash
+  const uint16_t *choices;
+  uint8_t count;
+  uint16_t standard;  // the default
+  void (*format)(uint16_t value, char *text, size_t size);
+  uint16_t value;
+};
 
 constexpr int SCREEN_W = 320;
 constexpr int SCREEN_H = 240;
@@ -381,10 +399,11 @@ void rtdShow(uint32_t now) {
 
 // The bottom line of the display: network address, or update progress.
 bool screenOff = false;    // showing the power-off message
+bool countdown = false;    // showing the auto power off countdown
 bool footerDirty = false;  // the screen was cleared, so draw it again
 
 void showFooter(const char *text) {
-  if (screenOff || page != PAGE_MAIN) return;
+  if (screenOff || countdown || page != PAGE_MAIN) return;
   static char shown[27] = "";
   char line[27];
   snprintf(line, sizeof(line), "%-26s", text);
@@ -526,34 +545,104 @@ void serviceHistory(uint32_t now) {
   histTotal++;
 }
 
+// ---------------------------------------------------------------- settings
+
+void percentText(uint16_t value, char *text, size_t size) { snprintf(text, size, "%u%%", value); }
+
+void secondsText(uint16_t value, char *text, size_t size) {
+  if (value == 0) snprintf(text, size, "never");
+  else if (value < 60) snprintf(text, size, "%u s", value);
+  else snprintf(text, size, "%u min", value / 60);
+}
+
+void minutesText(uint16_t value, char *text, size_t size) {
+  if (value == 0) snprintf(text, size, "never");
+  else if (value < 60) snprintf(text, size, "%u min", value);
+  else snprintf(text, size, "%u h", value / 60);
+}
+
+constexpr uint16_t BRIGHTNESS_PERCENT[] = { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 };
+constexpr uint16_t SCREEN_OFF_S[] = { 30, 60, 120, 300, 600, 1800, 0 };  // 0 = never
+constexpr uint16_t AUTO_OFF_MIN[] = { 0, 15, 30, 60, 120, 240, 480 };    // 0 = never
+
+enum : uint8_t { SET_BRIGHTNESS, SET_SCREEN_OFF, SET_AUTO_OFF, SETTING_COUNT };
+Setting settings[SETTING_COUNT] = {
+  { "Brightness", "", "bright", BRIGHTNESS_PERCENT, sizeof(BRIGHTNESS_PERCENT) / 2, 100, percentText, 100 },
+  { "Screen off", "after the last input", "screenoff", SCREEN_OFF_S, sizeof(SCREEN_OFF_S) / 2, 120, secondsText, 120 },
+  { "Auto off", "after the last input", "autooff", AUTO_OFF_MIN, sizeof(AUTO_OFF_MIN) / 2, 0, minutesText, 0 },
+};
+
+// Its place in the list, or -1 if it isn't there
+int settingFind(const Setting &s, uint16_t value) {
+  for (int i = 0; i < s.count; i++) {
+    if (s.choices[i] == value) return i;
+  }
+  return -1;
+}
+
+// Only writes to the flash if the saved value changes. The default isn't saved.
+bool settingSave(const Setting &s) {
+  if (s.value == s.standard) return !prefs.isKey(s.key) || prefs.remove(s.key);
+  if (prefs.isKey(s.key) && prefs.getUShort(s.key, s.standard) == s.value) return true;
+  return prefs.putUShort(s.key, s.value) == sizeof(s.value);
+}
+
+// Anything that isn't in the list is ignored.
+void settingsLoad() {
+  for (Setting &s : settings) {
+    if (!prefs.isKey(s.key)) continue;
+    const uint16_t saved = prefs.getUShort(s.key, s.standard);
+    if (settingFind(s, saved) >= 0) s.value = saved;
+    else logMsg("%s: ignored the saved value, %u", s.label, saved);
+  }
+}
+
 // ---------------------------------------------------------------- backlight
 
 uint32_t lastTouchMs = 0;  // last time the encoder or a button was used
 
 uint32_t wokeMs = 0;       // last time the backlight came back on
-int backlightLevel = -1;
+bool backlightOn = false;
+uint32_t idleSinceMs = 0;  // the auto power off counts from here
 
-void backlightSet(uint8_t level) {
-  if (level == backlightLevel) return;
-  backlightLevel = level;
-  ledcWrite(PIN_BACKLIGHT, level);
+// Equal steps in percent look like equal steps in brightness (CIE lightness).
+// Never 0 unless percent is, so the lowest step can still be seen.
+uint32_t backlightDuty(uint16_t percent) {
+  if (percent == 0) return 0;
+  const float light = percent > 8 ? powf((percent + 16) / 116.0f, 3) : percent / 903.3f;
+  return max(1L, lroundf(light * ((1 << BACKLIGHT_BITS) - 1)));
+}
+
+void backlightUpdate() {
+  static int32_t shown = -1;
+  const int32_t duty = backlightDuty(backlightOn ? settings[SET_BRIGHTNESS].value : BACKLIGHT_IDLE);
+  if (duty == shown) return;
+  shown = duty;
+  ledcWrite(PIN_BACKLIGHT, duty);
 }
 
 void backlightWake() {
-  if (backlightLevel != BACKLIGHT_ON) wokeMs = millis();
+  if (!backlightOn) wokeMs = millis();
   lastTouchMs = millis();
-  backlightSet(BACKLIGHT_ON);
+  backlightOn = true;
+  backlightUpdate();
 }
+
+void countdownEnd();
 
 void serviceBacklight() {
   static int32_t lastTicks = 0;
   const int32_t ticks = encoder.ticks();
+  const uint32_t timeoutMs = settings[SET_SCREEN_OFF].value * 1000UL;
   if (ticks != lastTicks || encoder.isButtonAHeld() || encoder.isButtonBHeld()) {
     lastTicks = ticks;
     backlightWake();
-  } else if (BACKLIGHT_TIMEOUT_MS && millis() - lastTouchMs >= BACKLIGHT_TIMEOUT_MS) {
-    backlightSet(BACKLIGHT_IDLE);
+    idleSinceMs = lastTouchMs;
+    countdownEnd();
+  } else if (timeoutMs && !countdown && millis() - lastTouchMs >= timeoutMs) {
+    backlightOn = false;
   }
+  backlightUpdate();
 }
 
 // ---------------------------------------------------------------- battery and power
@@ -576,6 +665,7 @@ void powerOff(const char *reason) {
   holdReleased = true;
   holdReleasedMs = millis();
   screenOff = true;
+  countdown = false;
   pageClose();  // drops a reference value that wasn't saved
   backlightWake();  // so the message can be seen
 
@@ -601,7 +691,7 @@ void serviceHold(uint32_t now) {
 }
 
 void batteryShow() {
-  if (page == PAGE_GRAPH) return;  // has its own
+  if (countdown || page == PAGE_GRAPH) return;  // the graph has its own
   char text[24];
   if (!batteryPresent()) strcpy(text, "USB");
   else snprintf(text, sizeof(text), "%s%.2f V", batteryLow ? "LOW " : "", batteryV);
@@ -642,6 +732,57 @@ void servicePowerButton(uint32_t now) {
   static uint32_t upMs = 0;
   if (!encoder.isButtonBHeld()) upMs = now;
   else if (now - upMs >= POWER_BUTTON_MS) powerOff("Goodbye");
+}
+
+// Switch off after a while without input, if that's set in the menu. The
+// display counts down first, and any input stops it.
+//
+// Without a battery it's running from USB and can't switch off. If it has a
+// battery and USB as well, it tries once: after that the power hold is off,
+// and it stops when USB is unplugged.
+void serviceAutoOff() {
+  static uint32_t startMs = 0;
+  static uint32_t shownS = 0;
+  const uint32_t ms = millis();
+  const uint32_t limitMs = settings[SET_AUTO_OFF].value * 60000UL;
+  if (!limitMs || !batteryPresent() || holdReleased) {
+    idleSinceMs = ms;  // the time starts when it can switch off
+    countdownEnd();
+    return;
+  }
+
+  if (!countdown) {
+    if (ms - idleSinceMs < limitMs - AUTO_OFF_COUNTDOWN_MS) return;
+    logMsg("No input, switching off in %u s", (unsigned)(AUTO_OFF_COUNTDOWN_MS / 1000));
+    countdown = true;
+    startMs = ms;
+    shownS = 0;
+    backlightWake();
+    tft.fillScreen(BLACK);
+    tft.setTextSize(3);
+    tft.setTextColor(WHITE, BLACK);
+    tft.setCursor(4, 40);
+    tft.print("Switching off in");
+    tft.setTextSize(2);
+    tft.setTextColor(LGREY, BLACK);
+    tft.setCursor(4, 190);
+    tft.print("Turn or press to stay on");
+  }
+
+  const uint32_t passedMs = ms - startMs;
+  if (passedMs >= AUTO_OFF_COUNTDOWN_MS) {
+    powerOff("Auto power off");
+    return;
+  }
+  const uint32_t leftS = (AUTO_OFF_COUNTDOWN_MS - passedMs + 999) / 1000;
+  if (leftS == shownS) return;
+  shownS = leftS;
+  char text[12];
+  snprintf(text, sizeof(text), "%2u", (unsigned)leftS);
+  tft.setTextSize(9);
+  tft.setTextColor(WHITE, BLACK);
+  tft.setCursor(106, 90);
+  tft.print(text);
 }
 
 // ---------------------------------------------------------------- web
@@ -861,6 +1002,7 @@ void otaBegin() {
   ArduinoOTA.setPassword(OTA_PASSWORD);
   ArduinoOTA.onStart([]() {
     pageClose();  // the progress is shown on the main screen
+    countdownEnd();
     logMsg("Update started");
     showFooter("Updating...");
   });
@@ -876,6 +1018,7 @@ void otaBegin() {
     showFooter("Update done, restarting");
   });
   ArduinoOTA.onError([](ota_error_t e) {
+    idleSinceMs = millis();  // the auto power off starts again
     if (e == OTA_AUTH_ERROR) logMsg("Update failed (wrong password)");
     else logMsg("Update failed (error %u)", (unsigned)e);
   });
@@ -1037,6 +1180,8 @@ void wifiText(uint8_t, char *text, size_t size) {
 
 void graphOpen(uint8_t);
 void refOpen(uint8_t ch);
+void settingText(uint8_t i, char *text, size_t size) { settings[i].format(settings[i].value, text, size); }
+void settingOpen(uint8_t i);
 void wifiToggle(uint8_t);
 void menuExit(uint8_t) { pageClose(); }
 
@@ -1044,11 +1189,14 @@ const MenuItem MENU[] = {
   { "Graph", nullptr, graphOpen, 0 },
   { "Sensor 1 ref", refText, refOpen, 0 },
   { "Sensor 2 ref", refText, refOpen, 1 },
+  { "Brightness", settingText, settingOpen, SET_BRIGHTNESS },
+  { "Screen off", settingText, settingOpen, SET_SCREEN_OFF },
+  { "Auto off", settingText, settingOpen, SET_AUTO_OFF },
   { "WiFi", wifiText, wifiToggle, 0 },
   { "Exit", nullptr, menuExit, 0 },
 };
 constexpr int MENU_COUNT = sizeof(MENU) / sizeof(MENU[0]);
-constexpr int MENU_ROWS = 6;  // that fit on the display, the rest scrolls
+constexpr int MENU_ROWS = 8;  // that fit on the display, the rest scrolls
 
 int menuCursor = 0;
 int menuTop = 0;                 // first item shown
@@ -1067,7 +1215,7 @@ void menuDraw() {
     snprintf(line, sizeof(line), "%c %-14.14s%10.10s ", selected ? '>' : ' ', item.label, value);
     if (strcmp(line, menuShown[row]) == 0) continue;
     strcpy(menuShown[row], line);
-    showText(4, 40 + row * 28, 2, selected ? BLACK : WHITE, 26, line + 1, selected ? WHITE : BLACK);
+    showText(4, 34 + row * 22, 2, selected ? BLACK : WHITE, 26, line + 1, selected ? WHITE : BLACK);
   }
 }
 
@@ -1172,14 +1320,69 @@ void refDraw(uint32_t now) {
   showText(224, 162, 2, WHITE, 8, text);
 }
 
+// ---------------------------------------------------------------- settings page
+
+// Like the reference adjustment: used right away, kept if the knob is pressed.
+uint8_t setIndex = 0;
+uint16_t setBefore = 0;  // to go back to
+
+void settingDraw() {
+  char text[11];
+  settingText(setIndex, text, sizeof(text));
+  showText(4, 70, 6, WHITE, 8, text);
+}
+
+void settingOpen(uint8_t i) {
+  const Setting &s = settings[i];
+  page = PAGE_SETTING;
+  setIndex = i;
+  setBefore = s.value;
+  tft.fillScreen(BLACK);
+  showText(4, 8, 2, LGREY, 14, s.label);
+  batteryShow();
+  settingDraw();
+  showText(4, 134, 2, GREY, 26, s.note);
+  showText(4, 193, 2, GREY, 26, "Press = save, hold = undo");
+  char standard[11];
+  s.format(s.standard, standard, sizeof(standard));
+  char text[27];
+  snprintf(text, sizeof(text), "K0 = default (%s)", standard);
+  showText(4, 215, 2, GREY, 26, text);
+}
+
+void settingChange(uint16_t value) {
+  if (value == settings[setIndex].value) return;
+  settings[setIndex].value = value;
+  settingDraw();
+  backlightUpdate();
+}
+
+void settingTurn(int steps) {
+  const Setting &s = settings[setIndex];
+  settingChange(s.choices[constrain(settingFind(s, s.value) + steps, 0, s.count - 1)]);
+}
+
+void settingAccept() {
+  const Setting &s = settings[setIndex];
+  char text[11];
+  settingText(setIndex, text, sizeof(text));
+  if (settingSave(s)) {
+    logMsg("%s: %s", s.label, text);
+  } else {
+    logMsg("%s: %s couldn't be saved", s.label, text);
+    menuNote = "Not saved! Try again";
+  }
+  menuOpen();
+}
+
 // ---------------------------------------------------------------- graph
 
 // Drawn from the same history as the web page. Each column is put together in
 // memory and sent once, so there's no flicker.
 constexpr int GRAPH_X = 64;
-constexpr int GRAPH_Y = 28;
+constexpr int GRAPH_Y = 32;  // the top label starts 8 higher, just below the header
 constexpr int GRAPH_W = SCREEN_W - GRAPH_X;
-constexpr int GRAPH_H = 172;
+constexpr int GRAPH_H = 168;
 constexpr uint8_t GRAPH_MINUTES[] = { 5, 10, 25, 50 };  // turn the knob to change
 constexpr int GRAPH_SPANS = sizeof(GRAPH_MINUTES);
 static_assert(GRAPH_MINUTES[GRAPH_SPANS - 1] * 60 <= HISTORY_POINTS * HISTORY_INTERVAL_S, "longer than the history");
@@ -1346,10 +1549,14 @@ void graphDraw(uint32_t now) {
 
 // ---------------------------------------------------------------- knob and pages
 
-// Back to the main screen. A reference value that wasn't saved is dropped.
+// Back to the main screen. A value that wasn't saved is dropped.
 void pageClose() {
   if (page == PAGE_MAIN) return;
   if (page == PAGE_REF && rtds[refCh].rref != refBefore) refSet(refCh, refBefore);
+  if (page == PAGE_SETTING) {
+    settings[setIndex].value = setBefore;
+    backlightUpdate();
+  }
   page = PAGE_MAIN;
   footerDirty = true;
   if (!screenOff) {
@@ -1358,11 +1565,30 @@ void pageClose() {
   }
 }
 
+// Stops the auto power off countdown, and shows what was on the display.
+void countdownEnd() {
+  if (!countdown) return;
+  countdown = false;
+  wokeMs = millis();  // the input that stopped it does nothing else
+  logMsg("Staying on");
+  if (page == PAGE_GRAPH) {
+    graphOpen(0);
+    return;
+  }
+  // The other pages close long before the countdown.
+  pageClose();
+  drawScreen();
+  footerDirty = true;
+  batteryShow();
+}
+
 void knobTurned(int steps, uint32_t msPerStep) {
   if (page == PAGE_MENU) {
     menuCursor = ((menuCursor + steps) % MENU_COUNT + MENU_COUNT) % MENU_COUNT;  // goes around
   } else if (page == PAGE_REF) {
     refTurn(steps, msPerStep);
+  } else if (page == PAGE_SETTING) {
+    settingTurn(steps);
   } else if (page == PAGE_GRAPH) {
     const int span = constrain(graphSpan + steps, 0, GRAPH_SPANS - 1);
     if (span != graphSpan) graphDirty = true;
@@ -1378,6 +1604,8 @@ void knobPressed() {
     MENU[menuCursor].select(MENU[menuCursor].arg);
   } else if (page == PAGE_REF) {
     refAccept();
+  } else if (page == PAGE_SETTING) {
+    settingAccept();
   } else {
     pageClose();
   }
@@ -1392,8 +1620,8 @@ void serviceKnob() {
   const uint32_t ms = millis();
 
   // While the backlight is off, and just after it came on, the knob and
-  // buttons only wake it.
-  const bool ignore = screenOff || backlightLevel != BACKLIGHT_ON || ms - wokeMs < 300;
+  // buttons only wake it. In a countdown they only stop it.
+  const bool ignore = screenOff || countdown || !backlightOn || ms - wokeMs < 300;
 
   const int32_t ticks = encoder.ticks();
   if (ticks != lastTicks) {
@@ -1431,19 +1659,22 @@ void serviceKnob() {
     k0Armed = !ignore;
   }
   if (encoder.takeButtonBReleased()) {
-    if (k0Armed && ms - k0DownMs < 1000 && page == PAGE_REF) refChange(refHundredths(rtds[refCh].rrefDefault));
+    if (k0Armed && ms - k0DownMs < 1000) {
+      if (page == PAGE_REF) refChange(refHundredths(rtds[refCh].rrefDefault));
+      else if (page == PAGE_SETTING) settingChange(settings[setIndex].standard);
+    }
     k0Armed = false;
   }
 }
 
 void servicePage(uint32_t now) {
-  if (screenOff) return;
-  if ((page == PAGE_MENU || page == PAGE_REF) && millis() - lastTouchMs >= MENU_TIMEOUT_MS) pageClose();
+  if (screenOff || countdown) return;
+  if ((page == PAGE_MENU || page == PAGE_REF || page == PAGE_SETTING) && millis() - lastTouchMs >= MENU_TIMEOUT_MS) pageClose();
 
   if (page == PAGE_MAIN) rtdShow(now);
   else if (page == PAGE_MENU) menuDraw();
   else if (page == PAGE_REF) refDraw(now);
-  else graphDraw(now);
+  else if (page == PAGE_GRAPH) graphDraw(now);
 }
 
 void setup() {
@@ -1456,11 +1687,14 @@ void setup() {
     pinMode(pin, OUTPUT);
     digitalWrite(pin, HIGH);
   }
-  ledcAttach(PIN_BACKLIGHT, 5000, 8);  // off until the screen is drawn
+  ledcAttach(PIN_BACKLIGHT, BACKLIGHT_HZ, BACKLIGHT_BITS);  // off until the screen is drawn
   ledcWrite(PIN_BACKLIGHT, 0);
 
   Serial.begin(115200);
   logMsg("RTD reader starting, reset reason: %s", healthResetReason().c_str());
+
+  if (!prefs.begin("rtd-reader")) logMsg("Saved settings can't be used");
+  settingsLoad();  // before the backlight goes on
 
   encoder.begin(PIN_ENC_A, PIN_ENC_B, PIN_ENC_BUTTON,PIN_CONT_BUTTON);
 
@@ -1472,7 +1706,6 @@ void setup() {
   drawScreen();
   backlightWake();
 
-  if (!prefs.begin("rtd-reader")) logMsg("Saved settings can't be used");
   refLoad();
   for (RtdChannel &r : rtds) rtdStart(r);
 
@@ -1496,5 +1729,6 @@ void loop() {
   encoder.update();
   serviceKnob();
   serviceBacklight();
+  serviceAutoOff();
   servicePage(now);
 }
