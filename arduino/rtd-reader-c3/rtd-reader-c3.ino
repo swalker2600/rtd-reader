@@ -43,6 +43,7 @@
 #include <ArduinoOTA.h>
 #include <Preferences.h>
 #include <stdarg.h>
+#include "big_font.h"  // large smooth font for the display
 #include "chart_js.h"  // gzipped Chart.js, served at /chart.umd.js
 #include "health.h"
 #include "secrets.h"
@@ -178,6 +179,10 @@ static constexpr uint16_t RED   = 0xF800;
 static constexpr uint16_t LGREY = 0xA514;
 static constexpr uint16_t GREY  = 0x8410;
 static constexpr uint16_t DGREY = 0x4208;
+
+// One for each sensor, for its temperature and its line in the graph. The same
+// as on the web page.
+constexpr uint16_t SENSOR_COLORS[RTD_COUNT] = { 0x3C1E, 0xF4E1 };
 
 constexpr uint32_t TFT_SPI_HZ = 27000000;
 Adafruit_ST7789 tft(&SPI, PIN_TFT_CS, PIN_TFT_DC, PIN_TFT_RST);
@@ -362,6 +367,55 @@ void rtdUpdate(RtdChannel &r, uint32_t now) {
   r.status = "ok";
 }
 
+const BigGlyph *bigGlyph(uint8_t code) {
+  for (const BigGlyph &g : BIG_GLYPHS) {
+    if (g.code == code) return &g;
+  }
+  return nullptr;
+}
+
+// Draw text in the large smooth font, on the right or the left of a black box
+// that is width pixels wide, so it overwrites what was there without flicker.
+// big_font.h has only the characters that are used here.
+void showBig(int x, int y, int width, uint16_t color, const char *text, bool right = false) {
+  // The color, from black to full
+  uint16_t shades[16];
+  for (uint8_t i = 0; i < 16; i++) {
+    shades[i] = ((color >> 11) * i / 15) << 11 | ((color >> 5 & 0x3F) * i / 15) << 5 | (color & 0x1F) * i / 15;
+  }
+  int start = 0;
+  if (right) {
+    start = width;
+    for (const char *c = text; *c; c++) {
+      const BigGlyph *g = bigGlyph(*c);
+      if (g) start -= g->advance;
+    }
+  }
+
+  static uint16_t line[SCREEN_W];
+  width = min(width, SCREEN_W);
+  tft.startWrite();
+  tft.setAddrWindow(x, y, width, BIG_HEIGHT);
+  for (int row = 0; row < BIG_HEIGHT; row++) {
+    memset(line, 0, sizeof(line));
+    int pen = start;
+    for (const char *c = text; *c; c++) {
+      const BigGlyph *g = bigGlyph(*c);
+      if (!g) continue;
+      if (row >= g->top && row < g->top + g->height) {
+        const uint8_t *pixels = BIG_PIXELS + g->start + (row - g->top) * ((g->width + 1) / 2);
+        for (int i = 0; i < g->width; i++) {
+          const int at = pen + g->left + i;
+          if (at >= 0 && at < width) line[at] = shades[i % 2 ? pixels[i / 2] & 15 : pixels[i / 2] >> 4];
+        }
+      }
+      pen += g->advance;
+    }
+    tft.writePixels(line, width);
+  }
+  tft.endWrite();
+}
+
 // Text is drawn with a background color and a fixed width, so each update
 // overwrites the last one without flicker.
 constexpr int ROW_TOP = 34;
@@ -378,10 +432,10 @@ void rtdShow(uint32_t now) {
     char value[12];
     char detail[40];
     if (r.valid) {
-      snprintf(value, sizeof(value), "%7.2f", r.celsius());
+      snprintf(value, sizeof(value), "%.2f\xB0" "C", r.celsius());
       snprintf(detail, sizeof(detail), "%-10.10s%11.2f ohms", r.name, r.ohms());
     } else {
-      snprintf(value, sizeof(value), "%7s", "--.--");
+      snprintf(value, sizeof(value), "--.--\xB0" "C");
       snprintf(detail, sizeof(detail), "%u: %-23.23s", i + 1, r.status);
     }
 
@@ -390,10 +444,7 @@ void rtdShow(uint32_t now) {
     tft.setCursor(4, y);
     tft.print(detail);
 
-    tft.setTextSize(6);
-    tft.setTextColor(r.valid ? WHITE : GREY, BLACK);
-    tft.setCursor(4, y + 20);
-    tft.print(value);
+    showBig(4, y + 22, SCREEN_W - 8, r.valid ? SENSOR_COLORS[i] : GREY, value, true);
   }
 }
 
@@ -778,11 +829,8 @@ void serviceAutoOff() {
   if (leftS == shownS) return;
   shownS = leftS;
   char text[12];
-  snprintf(text, sizeof(text), "%2u", (unsigned)leftS);
-  tft.setTextSize(9);
-  tft.setTextColor(WHITE, BLACK);
-  tft.setCursor(106, 90);
-  tft.print(text);
+  snprintf(text, sizeof(text), "%u", (unsigned)leftS);
+  showBig(120, 100, 80, WHITE, text, true);
 }
 
 // ---------------------------------------------------------------- web
@@ -1135,14 +1183,6 @@ void drawScreen() {
   tft.setTextColor(LGREY, BLACK);
   tft.setCursor(4, 8);
   tft.print("RTD reader");
-  tft.setTextColor(WHITE, BLACK);
-  tft.setTextSize(5);
-  for (uint8_t i = 0; i < RTD_COUNT; i++) {
-    const int y = ROW_TOP + i * ROW_HEIGHT + 20;
-    tft.drawCircle(266, y + 4, 4, WHITE);  // degree sign
-    tft.setCursor(276, y);
-    tft.print("C");
-  }
 }
 
 // ---------------------------------------------------------------- menu
@@ -1254,7 +1294,7 @@ void refOpen(uint8_t ch) {
   tft.fillScreen(BLACK);
   showText(4, 8, 2, LGREY, 13, MENU[menuCursor].label);
   batteryShow();
-  showText(200, 56, 2, LGREY, 4, "ohms");
+  showText(248, 68, 2, LGREY, 4, "ohms");
   char text[27];
   snprintf(text, sizeof(text), "In the sketch: %.2f", rtds[ch].rrefDefault);
   showText(4, 88, 2, GREY, 26, text);
@@ -1287,12 +1327,12 @@ void refAccept() {
   menuOpen();
 }
 
-void refTemp(int y, uint8_t ch, uint16_t color) {
+void refTemp(int y, uint8_t ch) {
   RtdChannel &r = rtds[ch];
   char text[27];
   if (r.valid) snprintf(text, sizeof(text), "%u %.3f C", ch + 1, r.celsius());
   else snprintf(text, sizeof(text), "%u --.---", ch + 1);
-  showText(4, y, 3, r.valid ? color : GREY, 12, text);
+  showText(4, y, 3, r.valid ? SENSOR_COLORS[ch] : GREY, 12, text);
 }
 
 void refDraw(uint32_t now) {
@@ -1303,7 +1343,7 @@ void refDraw(uint32_t now) {
   char text[27];
   if (refDirty) {
     snprintf(text, sizeof(text), "%.2f", r.rref);
-    showText(4, 40, 5, WHITE, 6, text);
+    showBig(4, 36, 240, WHITE, text);
     refDirty = false;
   }
   if (r.valid) snprintf(text, sizeof(text), "%.3f ohms", r.ohms());
@@ -1313,8 +1353,8 @@ void refDraw(uint32_t now) {
   // Both temperatures, so one sensor can be matched to the other
   const uint8_t otherCh = (refCh + 1) % RTD_COUNT;
   RtdChannel &other = rtds[otherCh];
-  refTemp(130, refCh, WHITE);
-  refTemp(158, otherCh, LGREY);
+  refTemp(130, refCh);
+  refTemp(158, otherCh);
   if (r.valid && other.valid) snprintf(text, sizeof(text), "%+.3f", r.celsius() - other.celsius());
   else strcpy(text, "--");
   showText(224, 162, 2, WHITE, 8, text);
@@ -1329,7 +1369,7 @@ uint16_t setBefore = 0;  // to go back to
 void settingDraw() {
   char text[11];
   settingText(setIndex, text, sizeof(text));
-  showText(4, 70, 6, WHITE, 8, text);
+  showBig(4, 70, SCREEN_W - 8, WHITE, text);
 }
 
 void settingOpen(uint8_t i) {
@@ -1386,7 +1426,6 @@ constexpr int GRAPH_H = 168;
 constexpr uint8_t GRAPH_MINUTES[] = { 5, 10, 25, 50 };  // turn the knob to change
 constexpr int GRAPH_SPANS = sizeof(GRAPH_MINUTES);
 static_assert(GRAPH_MINUTES[GRAPH_SPANS - 1] * 60 <= HISTORY_POINTS * HISTORY_INTERVAL_S, "longer than the history");
-constexpr uint16_t GRAPH_COLORS[RTD_COUNT] = { 0x3C1E, 0xF4E1 };  // as on the web page
 
 int graphSpan = 1;
 bool graphDirty = false;  // draw all of it, not only the new points
@@ -1513,7 +1552,7 @@ void graphPlot() {
       // lines are 2 pixels thick; where they overlap the colors alternate
       const bool on0 = y >= first[0][x] && y <= last[0][x] + 1;
       const bool on1 = y >= first[1][x] && y <= last[1][x] + 1;
-      if (on0 || on1) column[y] = GRAPH_COLORS[on0 && on1 ? (x / 8) % 2 : on1];
+      if (on0 || on1) column[y] = SENSOR_COLORS[on0 && on1 ? (x / 8) % 2 : on1];
     }
     tft.setAddrWindow(GRAPH_X + x, GRAPH_Y, 1, GRAPH_H);
     tft.writePixels(column, GRAPH_H);
@@ -1528,7 +1567,7 @@ void graphHeader() {
   for (uint8_t i = 0; i < RTD_COUNT; i++) {
     if (rtds[i].valid) snprintf(text, sizeof(text), "%u %.2f", i + 1, rtds[i].celsius());
     else snprintf(text, sizeof(text), "%u --.--", i + 1);
-    showText(4 + i * 10 * 12, 4, 2, GRAPH_COLORS[i], 9, text);
+    showText(4 + i * 10 * 12, 4, 2, SENSOR_COLORS[i], 9, text);
   }
   if (batteryPresent()) snprintf(text, sizeof(text), "%.2fV", batteryV);
   else strcpy(text, "  USB");
