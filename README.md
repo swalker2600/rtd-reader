@@ -183,11 +183,11 @@ Check that the backlight pin (BLK) draws no more than 20 mA before you connect i
 
 ![The box](images/render-closed.png)
 
-Print these three files from `stl/`:
+Print these three files from `scad/`. You don't need OpenSCAD for that:
 
 - `rtd-reader-c3-lid.stl`, with the button cap printed in place
 - `rtd-reader-c3-base.stl`
-- `rtd-reader-c3-plate.stl`, which drops into the base and holds the boards and the battery. Set it on the print bed in your slicer.
+- `rtd-reader-c3-plate.stl`, which drops into the base and holds the boards and the battery.
 
 The source is `scad/rtd-reader-c3.scad`. It needs the [HDHingeBox](https://github.com/swalker2600/HDHingeBox) library.
 
