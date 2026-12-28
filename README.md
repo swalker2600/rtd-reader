@@ -102,7 +102,7 @@ Connect a 100 ohm resistor from RTD+ to RTD-, and a short wire from F+ to RTD+. 
 
 ![Battery voltage divider](images/battery-divider-schematic.svg)
 
-The trim pot halves the cell voltage so the ESP32-C3 can read it. **Set it before you connect it to IO00:** turn it until the center pin reads exactly half of what the cell reads. The 10k resistor and the 0.1 µF capacitor are optional and aren't on the board in the photos.
+The trim pot halves the cell voltage so the ESP32-C3 can read it. **Set it before you connect it to IO00:** turn it until the center pin reads exactly half of what the cell reads. The 10k resistor and the 0.1 µF capacitor are optional. They aren't on the board in the photos, where the center pin goes straight to IO00 as in the power board schematic above.
 
 ### Charging
 
