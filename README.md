@@ -296,4 +296,8 @@ The graph and the history can't show anything above about 320 °C.
 
 ## License
 
-[GPL v3](LICENSE)
+[GPL v3](LICENSE), except for the code below.
+
+The web page's graph uses [Chart.js](https://www.chartjs.org) 4.6.1, which includes [@kurkle/color](https://github.com/kurkle/color). Both are under the MIT License, and an unmodified copy is in `arduino/rtd-reader-c3/chart_js.h`. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for their copyright and license notices.
+
+The Arduino libraries you install yourself aren't part of this repository and have their own licenses.
