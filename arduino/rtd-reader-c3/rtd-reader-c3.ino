@@ -100,6 +100,7 @@ constexpr float BATTERY_OFF_V = 3.0f;
 constexpr uint32_t BATTERY_OFF_MS = 10000;    // has to stay low this long
 constexpr float BATTERY_NONE_V = 2.0f;        // below this there's no battery (USB power)
 constexpr uint32_t POWER_BUTTON_MS = 2000;    // hold the second button to switch off
+constexpr uint32_t LAST_RUN_MIN_S = 300;      // a shorter run doesn't replace the saved one
 
 // Backlight. IO13 also lights one of the board's own LEDs. It goes off when
 // the encoder and buttons haven't been touched for a while; touching them
@@ -718,13 +719,47 @@ uint32_t holdReleasedMs = 0;
 
 bool batteryPresent() { return batteryV > BATTERY_NONE_V; }
 
+// How long the last run took. Saved in the flash when switching off, and shown
+// on the web page after the next start.
+struct LastRun {
+  uint32_t seconds;  // 0 = nothing saved
+  float startV;      // battery, 0 = none
+  float endV;
+  char reason[16];
+};
+LastRun lastRun = {};
+float startV = 0;  // the battery at the start of this run
+
+void lastRunLoad() {
+  LastRun saved;
+  if (prefs.getBytesLength("lastRun") != sizeof(saved)) return;
+  if (prefs.getBytes("lastRun", &saved, sizeof(saved)) != sizeof(saved)) return;
+  saved.reason[sizeof(saved.reason) - 1] = 0;
+  lastRun = saved;
+  logMsg("Last run: %lu h %lu min, %.2f to %.2f V, %s", (unsigned long)(saved.seconds / 3600),
+         (unsigned long)(saved.seconds / 60 % 60), saved.startV, saved.endV, saved.reason);
+}
+
+void lastRunSave(const char *reason) {
+  const uint32_t seconds = millis() / 1000;
+  if (seconds < LAST_RUN_MIN_S) return;
+  LastRun run = {};
+  run.seconds = seconds;
+  run.startV = startV;
+  run.endV = batteryPresent() ? batteryV : 0;
+  strlcpy(run.reason, reason, sizeof(run.reason));
+  if (prefs.putBytes("lastRun", &run, sizeof(run)) != sizeof(run)) logMsg("The run time couldn't be saved");
+}
+
 void drawScreen();
 void pageClose();
 
 // Let go of the power. The supply runs on for a few seconds, then switches off.
-void powerOff(const char *reason) {
+// message is for the display, reason for the saved run.
+void powerOff(const char *message, const char *reason) {
   if (holdReleased) return;
   logMsg("Switching off: %s", reason);
+  lastRunSave(reason);
   digitalWrite(PIN_POWER_HOLD, LOW);
   holdReleased = true;
   holdReleasedMs = millis();
@@ -737,7 +772,7 @@ void powerOff(const char *reason) {
   tft.setTextSize(3);
   tft.setTextColor(WHITE, BLACK);
   tft.setCursor(4, 90);
-  tft.print(reason);
+  tft.print(message);
   tft.setTextSize(2);
   tft.setTextColor(LGREY, BLACK);
   tft.setCursor(4, 130);
@@ -778,6 +813,7 @@ void serviceBattery(uint32_t now) {
   // follow a big step (battery plugged in or out) at once, smooth the rest
   batteryV = (!lastMs || fabsf(v - batteryV) > 0.5f) ? v : batteryV + 0.2f * (v - batteryV);
   lastMs = now ? now : 1;
+  if (!startV && now >= 10000 && batteryPresent()) startV = batteryV;  // settled by then
 
   const bool wasLow = batteryLow;
   if (!batteryPresent()) batteryLow = false;
@@ -786,7 +822,7 @@ void serviceBattery(uint32_t now) {
   if (batteryLow && !wasLow) logMsg("Battery low: %.2f V", batteryV);
 
   if (!batteryPresent() || batteryV >= BATTERY_OFF_V) okMs = now;
-  else if (now - okMs >= BATTERY_OFF_MS) powerOff("Battery empty");
+  else if (now - okMs >= BATTERY_OFF_MS) powerOff("Battery empty", "battery empty");
 
   if (!screenOff) batteryShow();
 }
@@ -795,7 +831,7 @@ void serviceBattery(uint32_t now) {
 void servicePowerButton(uint32_t now) {
   static uint32_t upMs = 0;
   if (!encoder.isButtonBHeld()) upMs = now;
-  else if (now - upMs >= POWER_BUTTON_MS) powerOff("Goodbye");
+  else if (now - upMs >= POWER_BUTTON_MS) powerOff("Goodbye", "button");
 }
 
 // Switch off after a while without input, if that's set in the menu. The
@@ -835,7 +871,7 @@ void serviceAutoOff() {
 
   const uint32_t passedMs = ms - startMs;
   if (passedMs >= AUTO_OFF_COUNTDOWN_MS) {
-    powerOff("Auto power off");
+    powerOff("Auto power off", "auto off");
     return;
   }
   const uint32_t leftS = (AUTO_OFF_COUNTDOWN_MS - passedMs + 999) / 1000;
@@ -863,12 +899,12 @@ h1{font-size:1.2em;margin:0 0 12px}
 #b{color:#999;font-size:.9em;margin-bottom:12px}#b.low{color:#e66;font-weight:600}
 .bad .t{color:#e66;font-size:1.4em}
 .chart{background:#222;border-radius:8px;padding:10px;margin-top:12px;height:360px}
-#s{color:#999;font-size:.8em;margin-top:12px}
+#s,#l{color:#999;font-size:.8em;margin-top:12px}#l{margin-top:4px}
 </style></head><body>
 <h1>RTD reader</h1>
 <div id="b">&nbsp;</div>
 <div class="cards" id="cards"></div>
-<div class="chart"><canvas id="chart"></canvas></div><div id="s"></div>
+<div class="chart"><canvas id="chart"></canvas></div><div id="s"></div><div id="l"></div>
 <script>
 const $=id=>document.getElementById(id),colors=['#3b82f6','#f59e0b'];
 let chart=null,interval=5,lastAdd=0,maxPoints=600;
@@ -921,6 +957,8 @@ async function tick(){
   $('b').textContent=b.volts==null?'USB power':'Battery '+b.volts.toFixed(2)+' V'+(b.status==='low'?', charge it soon':'');
   const h=d.health;
   $('s').textContent=`uptime ${h.uptime_s} s \u00b7 RSSI ${h.rssi} dBm \u00b7 RAM free ${(h.heap_free/1024).toFixed(0)} KB (min ${(h.heap_min/1024).toFixed(0)}) \u00b7 last start: ${h.reset_reason}`;
+  const l=d.last_run;
+  $('l').textContent=l?`last run: ${Math.floor(l.uptime_s/3600)} h ${Math.floor(l.uptime_s/60)%60} min`+(l.start_v&&l.end_v?`, ${l.start_v.toFixed(2)} to ${l.end_v.toFixed(2)} V`:'')+`, ${l.reason}`:'';
   if(!chart&&typeof Chart!=='undefined')await loadHistory(ch);
   if(chart&&Date.now()-lastAdd>=interval*1000){
    lastAdd=Date.now();addPoint(lastAdd,ch.map(c=>c.status==='ok'?c.temp_c:null));chart.update();
@@ -948,7 +986,7 @@ String jsonNumber(float value, int digits) {
 void handleTemps() {
   const uint32_t now = millis();
   String s;
-  s.reserve(1100);
+  s.reserve(1250);
   s += "{\"device\":\"";
   s += HOSTNAME;
   s += "\",\"uptime_s\":";
@@ -961,7 +999,21 @@ void handleTemps() {
   s += jsonNumber(batteryPresent() ? batteryV : NAN, 2);
   s += ",\"status\":\"";
   s += !batteryPresent() ? "none" : batteryLow ? "low" : "ok";
-  s += "\"},\"channels\":[";
+  s += "\"},\"last_run\":";
+  if (!lastRun.seconds) {
+    s += "null";
+  } else {
+    s += "{\"uptime_s\":";
+    s += lastRun.seconds;
+    s += ",\"start_v\":";
+    s += jsonNumber(lastRun.startV ? lastRun.startV : NAN, 2);
+    s += ",\"end_v\":";
+    s += jsonNumber(lastRun.endV ? lastRun.endV : NAN, 2);
+    s += ",\"reason\":\"";
+    s += lastRun.reason;
+    s += "\"}";
+  }
+  s += ",\"channels\":[";
   for (uint8_t i = 0; i < RTD_COUNT; i++) {
     RtdChannel &r = rtds[i];
     if (i) s += ',';
@@ -1747,6 +1799,7 @@ void setup() {
 
   if (!prefs.begin("rtd-reader")) logMsg("Saved settings can't be used");
   settingsLoad();  // before the backlight goes on
+  lastRunLoad();
 
   encoder.begin(PIN_ENC_A, PIN_ENC_B, PIN_ENC_BUTTON,PIN_CONT_BUTTON);
 

@@ -21,6 +21,7 @@ A battery-powered thermometer for two PT100 probes, built around an ESP32-C3 and
 - The display and both MAX31865 boards share one SPI bus. Each has its own CS pin.
 - A START button turns the power on. The ESP32-C3 then holds it on, and lets go to switch itself off. No mechanical power switch is needed.
 - The 18650 is charged through an XT60 connector from a bench supply. There is no charger inside.
+- One 18650 ran it for 34 hours, from 4.17 V down to the 3.0 V cutoff, with WiFi on for the last few.
 
 ## Parts
 
@@ -250,7 +251,7 @@ To match one sensor to the other at any temperature, tie the probe tips together
 
 ### Web page and API
 
-The web page is at the address shown on the display, or at `http://rtd-reader.local`.
+The web page is at the address shown on the display, or at `http://rtd-reader.local`. The bottom of the page shows how long the last run took. It's saved when the reader switches off by itself or with the button, if it ran for at least 5 minutes.
 
 | Address | What it returns |
 |---|---|
@@ -269,6 +270,7 @@ The web page is at the address shown on the display, or at `http://rtd-reader.lo
   "rssi": -58,
   "health": { },
   "battery": { "volts": 3.61, "status": "ok" },
+  "last_run": { "uptime_s": 94440, "start_v": 4.16, "end_v": 3.00, "reason": "battery empty" },
   "channels": [
     { "ch": 0, "name": "Sensor 1", "temp_c": 19.120, "ohms": 107.450, "rref": 431.65,
       "raw": 8157, "status": "ok", "message": "ok", "age_ms": 12, "slope_c_per_min": -0.0210 },
